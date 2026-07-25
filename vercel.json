@@ -1,0 +1,18 @@
+{
+  "version": 2,
+  "builds": [
+    {
+      "src": "app.py",
+      "use": "@vercel/python"
+    }
+  ],
+  "routes": [
+    {
+      "src": "/(.*)",
+      "dest": "app.py"
+    }
+  ],
+  "env": {
+    "SMC_COOKIE": "MCBC=QbfuAohnL%2FZYUQdGuIfxo4SZZwM0UwJs8PTw2NU7YEU%3D%3A9e654d8c76b15003c46ccc1844de8ad9bbf0b99a33d2088ab53f778436bcf142"
+  }
+}
