@@ -1,10 +1,14 @@
 # app.py
 from flask import Flask, request, jsonify
-import requests
+import httpx
 import json
 import os
+import asyncio
 
 app = Flask(__name__)
+
+# Create a global httpx client with HTTP/2 support
+client = httpx.Client(http2=True, timeout=30.0)
 
 @app.route('/')
 def home():
@@ -12,7 +16,7 @@ def home():
         'message': 'Vehicle Details API',
         'endpoints': {
             '/vehicle/<vehicle_number>': 'Get vehicle details by number',
-            '/vehicle': 'POST with JSON body {"vehicle_number": "UP14S5400"}'
+            '/vehicle': 'POST with JSON body {"vehicle_number": "HR58-D0365"}'
         }
     })
 
@@ -38,80 +42,140 @@ def fetch_vehicle_details(vehicle_number):
     url = "https://www.smcinsurance.com/central/centralcall/CallReqWithHeader"
     
     headers = {
-        "Host": "www.smcinsurance.com",
-        "Sec-Ch-Ua-Platform": "Android",
-        "User-Agent": "Mozilla/5.0 (Linux; Android 9; Infinix X650C Build/PPR1.180610.011) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.7204.179 Mobile Safari/537.36",
-        "Sec-Ch-Ua": '"Not)A;Brand";v="8", "Chromium";v="138", "Android WebView";v="138"',
-        "Content-Type": "application/json",
-        "Sec-Ch-Ua-Mobile": "?1",
-        "Accept": "*/*",
-        "Origin": "https://www.smcinsurance.com",
-        "X-Requested-With": "mark.via.gp",
-        "Sec-Fetch-Site": "same-origin",
-        "Sec-Fetch-Mode": "cors",
-        "Sec-Fetch-Dest": "empty",
-        "Referer": "https://www.smcinsurance.com/motor-insurance/two-wheeler-insurance",
-        "Accept-Encoding": "gzip, deflate, br, zstd",
-        "Accept-Language": "en-US,en;q=0.9",
-        "Cookie": os.environ.get('SMC_COOKIE', "MCBC=QbfuAohnL%2FZYUQdGuIfxo4SZZwM0UwJs8PTw2NU7YEU%3D%3A9e654d8c76b15003c46ccc1844de8ad9bbf0b99a33d2088ab53f778436bcf142"),
-        "Priority": "u=1, i"
+        "host": "www.smcinsurance.com",
+        "accept": "application/json, text/plain, */*",
+        "x-lat": "",
+        "x-long": "",
+        "leadid": os.environ.get('SMC_LEAD_ID', "SMC0F6D28AB52616178B0F5373223323"),
+        "x-device": "M",
+        "devicetype": "MOBILE",
+        "latitude": "0",
+        "longitude": "0",
+        "content-type": "application/json",
+        "accept-encoding": "gzip",
+        "cookie": os.environ.get('SMC_COOKIE', "MCBC=42zSYqFc5WmtRo3n1YZ22161B%2BLSMMYbIl77FduZ7Ps%3D%3A5f2ebb468ae12832692342ce44a711c588e2a403819e670ebfc2b1a48e940724"),
+        "user-agent": "okhttp/4.9.2"
     }
     
+    # Updated payload structure with props array containing vehicle number, empty string, and code
     payload = {
-        "URL": "GetVaahanDetailsByVehicleNo",
-        "Props": [vehicle_number],
-        "Token": ""
+        "url": "GetVaahanDetailsByVehicleNo",
+        "props": [vehicle_number, "", "31144"]
     }
     
     try:
-        response = requests.post(url, headers=headers, json=payload, verify=True, timeout=30)
+        # Use the global httpx client
+        response = client.post(url, headers=headers, json=payload)
         
         if response.status_code == 200:
             data = response.json()
             
-            if "response" in data and data["response"]:
+            # Try to extract response data - the structure might be different
+            # The response could be in 'response' field or directly in the data
+            vehicle_info = None
+            
+            if "response" in data:
                 vehicle_info = data["response"]
-                
+            elif "data" in data:
+                vehicle_info = data["data"]
+            else:
+                vehicle_info = data
+            
+            if vehicle_info:
                 # Format the response nicely
                 formatted_response = {}
                 
-                for key, value in vehicle_info.items():
-                    if isinstance(value, dict):
-                        formatted_response[key] = value
-                    else:
-                        formatted_response[key] = value
-                
-                return jsonify({
-                    'success': True,
-                    'vehicle_number': vehicle_number,
-                    'data': formatted_response
-                })
+                if isinstance(vehicle_info, dict):
+                    for key, value in vehicle_info.items():
+                        if isinstance(value, dict):
+                            formatted_response[key] = value
+                        else:
+                            formatted_response[key] = value
+                    
+                    return jsonify({
+                        'success': True,
+                        'vehicle_number': vehicle_number,
+                        'data': formatted_response,
+                        'raw_response': data  # Include raw response for debugging
+                    })
+                else:
+                    # If response is not a dict, return as is
+                    return jsonify({
+                        'success': True,
+                        'vehicle_number': vehicle_number,
+                        'data': vehicle_info,
+                        'raw_response': data
+                    })
             else:
                 return jsonify({
                     'success': False,
                     'message': 'No vehicle data found',
-                    'vehicle_number': vehicle_number
+                    'vehicle_number': vehicle_number,
+                    'raw_response': data
                 }), 404
         else:
             return jsonify({
                 'success': False,
                 'message': f'API request failed with status: {response.status_code}',
                 'status_code': response.status_code,
-                'vehicle_number': vehicle_number
+                'vehicle_number': vehicle_number,
+                'response_text': response.text[:500]  # First 500 chars for debugging
             }), response.status_code
             
-    except requests.exceptions.Timeout:
+    except httpx.TimeoutException:
         return jsonify({
             'success': False,
             'message': 'Request timed out',
             'vehicle_number': vehicle_number
         }), 504
-    except requests.exceptions.RequestException as e:
+    except httpx.HTTPError as e:
+        return jsonify({
+            'success': False,
+            'message': f'HTTP error occurred: {str(e)}',
+            'vehicle_number': vehicle_number
+        }), 500
+    except Exception as e:
         return jsonify({
             'success': False,
             'message': f'Request failed: {str(e)}',
             'vehicle_number': vehicle_number
         }), 500
+
+@app.route('/vehicle/bulk', methods=['POST'])
+def get_bulk_vehicle_details():
+    """Get details for multiple vehicles at once"""
+    data = request.get_json()
+    
+    if not data or 'vehicle_numbers' not in data:
+        return jsonify({'error': 'vehicle_numbers array is required'}), 400
+    
+    vehicle_numbers = data['vehicle_numbers']
+    if not isinstance(vehicle_numbers, list):
+        return jsonify({'error': 'vehicle_numbers must be an array'}), 400
+    
+    results = []
+    for vehicle_number in vehicle_numbers:
+        result = fetch_vehicle_details(vehicle_number)
+        # Convert response to dict if it's a Flask Response object
+        if hasattr(result, 'get_json'):
+            result_data = result.get_json()
+        else:
+            result_data = result
+        results.append({
+            'vehicle_number': vehicle_number,
+            'result': result_data
+        })
+    
+    return jsonify({
+        'success': True,
+        'total_vehicles': len(vehicle_numbers),
+        'results': results
+    })
+
+# Cleanup function to close httpx client
+@app.teardown_appcontext
+def close_client(error):
+    client.close()
 
 # For local development
 if __name__ == '__main__':
