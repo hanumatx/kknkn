@@ -1,26 +1,22 @@
-
+# app.py
 from flask import Flask, request, jsonify
-import httpx
+import requests
 import json
 import os
-from functools import lru_cache
+import logging
+import sys
+
+# Configure logging
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 app = Flask(__name__)
-
-# Use a cached client for serverless environment
-@lru_cache(maxsize=1)
-def get_client():
-    """Create and cache httpx client"""
-    return httpx.Client(
-        http2=True, 
-        timeout=30.0,
-        limits=httpx.Limits(max_keepalive_connections=5, max_connections=10)
-    )
 
 @app.route('/')
 def home():
     return jsonify({
         'message': 'Vehicle Details API',
+        'status': 'running',
         'endpoints': {
             '/vehicle/<vehicle_number>': 'Get vehicle details by number',
             '/vehicle': 'POST with JSON body {"vehicle_number": "HR58-D0365"}',
@@ -28,23 +24,45 @@ def home():
         }
     })
 
+@app.route('/health')
+def health():
+    """Health check endpoint for Vercel"""
+    return jsonify({
+        'status': 'healthy',
+        'python_version': sys.version
+    })
+
 @app.route('/vehicle/<vehicle_number>')
 def get_vehicle_details_get(vehicle_number):
     """Get vehicle details using GET request"""
-    return fetch_vehicle_details(vehicle_number)
+    try:
+        logger.info(f"GET request for vehicle: {vehicle_number}")
+        return fetch_vehicle_details(vehicle_number)
+    except Exception as e:
+        logger.error(f"Error in GET endpoint: {str(e)}")
+        return jsonify({
+            'success': False,
+            'error': str(e),
+            'vehicle_number': vehicle_number
+        }), 500
 
 @app.route('/vehicle', methods=['POST'])
 def get_vehicle_details_post():
     """Get vehicle details using POST request"""
     try:
         data = request.get_json()
+        logger.info(f"POST request data: {data}")
         
-        if not data or 'vehicle_number' not in data:
+        if not data:
+            return jsonify({'error': 'No JSON data provided'}), 400
+        
+        if 'vehicle_number' not in data:
             return jsonify({'error': 'vehicle_number is required'}), 400
         
         vehicle_number = data['vehicle_number']
         return fetch_vehicle_details(vehicle_number)
     except Exception as e:
+        logger.error(f"Error in POST endpoint: {str(e)}")
         return jsonify({
             'success': False,
             'error': str(e)
@@ -55,6 +73,7 @@ def get_bulk_vehicle_details():
     """Get details for multiple vehicles at once"""
     try:
         data = request.get_json()
+        logger.info(f"Bulk request data: {data}")
         
         if not data or 'vehicle_numbers' not in data:
             return jsonify({'error': 'vehicle_numbers array is required'}), 400
@@ -63,12 +82,13 @@ def get_bulk_vehicle_details():
         if not isinstance(vehicle_numbers, list):
             return jsonify({'error': 'vehicle_numbers must be an array'}), 400
         
-        # Process vehicles one by one with error handling
+        if len(vehicle_numbers) > 10:
+            return jsonify({'error': 'Maximum 10 vehicles per request'}), 400
+        
         results = []
         for vehicle_number in vehicle_numbers:
             try:
                 result = fetch_vehicle_details(vehicle_number)
-                # Parse the response if it's a Flask Response object
                 if hasattr(result, 'get_json'):
                     result_data = result.get_json()
                 else:
@@ -79,6 +99,7 @@ def get_bulk_vehicle_details():
                     'result': result_data
                 })
             except Exception as e:
+                logger.error(f"Error processing {vehicle_number}: {str(e)}")
                 results.append({
                     'vehicle_number': vehicle_number,
                     'success': False,
@@ -91,6 +112,7 @@ def get_bulk_vehicle_details():
             'results': results
         })
     except Exception as e:
+        logger.error(f"Error in bulk endpoint: {str(e)}")
         return jsonify({
             'success': False,
             'error': str(e)
@@ -107,7 +129,7 @@ def fetch_vehicle_details(vehicle_number):
         lead_id = os.environ.get('SMC_LEAD_ID', "SMC0F6D28AB52616178B0F5373223323")
         
         headers = {
-            "host": "www.smcinsurance.com",
+            "Host": "www.smcinsurance.com",
             "accept": "application/json, text/plain, */*",
             "x-lat": "",
             "x-long": "",
@@ -117,9 +139,9 @@ def fetch_vehicle_details(vehicle_number):
             "latitude": "0",
             "longitude": "0",
             "content-type": "application/json",
-            "accept-encoding": "gzip",
+            "accept-encoding": "gzip, deflate, br",
             "cookie": cookie,
-            "user-agent": "okhttp/4.9.2"
+            "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         }
         
         # Updated payload structure with props array
@@ -128,80 +150,94 @@ def fetch_vehicle_details(vehicle_number):
             "props": [vehicle_number, "", "31144"]
         }
         
-        # Get cached client
-        client = get_client()
+        logger.info(f"Sending request for vehicle: {vehicle_number}")
         
-        # Make the request
-        response = client.post(url, headers=headers, json=payload)
+        # Make the request with timeout
+        response = requests.post(
+            url, 
+            headers=headers, 
+            json=payload, 
+            timeout=30,
+            verify=True
+        )
+        
+        logger.info(f"Response status for {vehicle_number}: {response.status_code}")
         
         if response.status_code == 200:
-            data = response.json()
-            
-            # Try to extract response data
-            vehicle_info = None
-            
-            if "response" in data:
-                vehicle_info = data["response"]
-            elif "data" in data:
-                vehicle_info = data["data"]
-            else:
-                vehicle_info = data
-            
-            if vehicle_info:
-                # Format the response nicely
-                formatted_response = {}
+            try:
+                data = response.json()
+                logger.info(f"Response data keys for {vehicle_number}: {data.keys() if isinstance(data, dict) else 'not a dict'}")
                 
-                if isinstance(vehicle_info, dict):
-                    for key, value in vehicle_info.items():
-                        if isinstance(value, dict):
-                            formatted_response[key] = value
-                        else:
-                            formatted_response[key] = value
-                    
-                    return jsonify({
-                        'success': True,
-                        'vehicle_number': vehicle_number,
-                        'data': formatted_response
-                    })
-                else:
+                # Try to extract response data
+                vehicle_info = None
+                
+                if isinstance(data, dict):
+                    if "response" in data:
+                        vehicle_info = data["response"]
+                    elif "data" in data:
+                        vehicle_info = data["data"]
+                    else:
+                        vehicle_info = data
+                
+                if vehicle_info:
                     return jsonify({
                         'success': True,
                         'vehicle_number': vehicle_number,
                         'data': vehicle_info
                     })
-            else:
+                else:
+                    return jsonify({
+                        'success': False,
+                        'message': 'No vehicle data found',
+                        'vehicle_number': vehicle_number,
+                        'raw_response': data
+                    }), 404
+            except json.JSONDecodeError as e:
+                logger.error(f"JSON decode error for {vehicle_number}: {str(e)}")
                 return jsonify({
                     'success': False,
-                    'message': 'No vehicle data found',
-                    'vehicle_number': vehicle_number
-                }), 404
+                    'message': 'Invalid JSON response from API',
+                    'vehicle_number': vehicle_number,
+                    'raw_response': response.text[:500]
+                }), 500
         else:
             return jsonify({
                 'success': False,
                 'message': f'API request failed with status: {response.status_code}',
                 'status_code': response.status_code,
-                'vehicle_number': vehicle_number
+                'vehicle_number': vehicle_number,
+                'response_text': response.text[:500]
             }), response.status_code
             
-    except httpx.TimeoutException:
+    except requests.exceptions.Timeout:
+        logger.error(f"Timeout for vehicle: {vehicle_number}")
         return jsonify({
             'success': False,
             'message': 'Request timed out',
             'vehicle_number': vehicle_number
         }), 504
-    except httpx.HTTPError as e:
+    except requests.exceptions.ConnectionError as e:
+        logger.error(f"Connection error for {vehicle_number}: {str(e)}")
         return jsonify({
             'success': False,
-            'message': f'HTTP error occurred: {str(e)}',
+            'message': f'Connection error: {str(e)}',
             'vehicle_number': vehicle_number
-        }), 500
-    except Exception as e:
+        }), 503
+    except requests.exceptions.RequestException as e:
+        logger.error(f"Request error for {vehicle_number}: {str(e)}")
         return jsonify({
             'success': False,
             'message': f'Request failed: {str(e)}',
             'vehicle_number': vehicle_number
         }), 500
+    except Exception as e:
+        logger.error(f"Unexpected error for {vehicle_number}: {str(e)}")
+        return jsonify({
+            'success': False,
+            'message': f'Unexpected error: {str(e)}',
+            'vehicle_number': vehicle_number
+        }), 500
 
 # For local development
 if __name__ == '__main__':
-    app.run(debug=True, port=5000)
+    app.run(debug=False, host='0.0.0.0', port=5000)
