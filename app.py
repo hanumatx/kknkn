@@ -5,6 +5,7 @@ import json
 import os
 import logging
 import sys
+import re
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -17,10 +18,18 @@ def home():
     return jsonify({
         'message': 'Vehicle Details API',
         'status': 'running',
+        'version': '2.0',
         'endpoints': {
-            '/vehicle/<vehicle_number>': 'Get vehicle details by number',
-            '/vehicle': 'POST with JSON body {"vehicle_number": "HR58-D0365"}',
-            '/vehicle/bulk': 'POST with JSON body {"vehicle_numbers": ["HR58-D0365", "UP14S5400"]}'
+            '/vehicle/<vehicle_number>': 'GET - Get vehicle details by number',
+            '/vehicle': 'POST - Get vehicle details with JSON body {"vehicle_number": "UP42-AL8182"}',
+            '/vehicle/bulk': 'POST - Get bulk vehicle details with {"vehicle_numbers": ["UP42-AL8182", "UP65LT1120"]}',
+            '/vehicle/smc': 'POST - Get vehicle details from SMC Insurance API',
+            '/health': 'Health check endpoint'
+        },
+        'example': {
+            'get': 'https://your-domain.vercel.app/vehicle/UP42-AL8182',
+            'post': 'curl -X POST https://your-domain.vercel.app/vehicle -H "Content-Type: application/json" -d \'{"vehicle_number": "UP42-AL8182"}\'',
+            'smc': 'curl -X POST https://your-domain.vercel.app/vehicle/smc -H "Content-Type: application/json" -d \'{"vehicle_number": "UP42-AL8182"}\''
         }
     })
 
@@ -29,7 +38,9 @@ def health():
     """Health check endpoint for Vercel"""
     return jsonify({
         'status': 'healthy',
-        'python_version': sys.version
+        'python_version': sys.version,
+        'api_version': '2.0',
+        'last_updated': '29.08.2026'
     })
 
 @app.route('/vehicle/<vehicle_number>')
@@ -68,6 +79,122 @@ def get_vehicle_details_post():
             'error': str(e)
         }), 500
 
+@app.route('/vehicle/smc', methods=['POST', 'GET'])
+def get_smc_vehicle_details():
+    """
+    SMC Insurance specific endpoint with exact headers and payload from the request
+    POST: /vehicle/smc with {"vehicle_number": "UP42-AL8182"}
+    GET: /vehicle/smc?vehicle_number=UP42-AL8182
+    """
+    try:
+        # Get vehicle number from POST or GET
+        vehicle_number = None
+        
+        if request.method == 'POST':
+            data = request.get_json()
+            if data and 'vehicle_number' in data:
+                vehicle_number = data['vehicle_number']
+        else:  # GET
+            vehicle_number = request.args.get('vehicle_number')
+        
+        if not vehicle_number:
+            return jsonify({
+                'success': False,
+                'error': 'vehicle_number is required. Provide in POST body or GET query parameter'
+            }), 400
+        
+        logger.info(f"SMC API request for vehicle: {vehicle_number}")
+        
+        # SMC Insurance API endpoint
+        url = "https://www.smcinsurance.com/central/centralcall/CallReqWithHeader"
+        
+        # Headers exactly as provided in the request (updated 29.08.2026)
+        headers = {
+            "host": "www.smcinsurance.com",
+            "accept": "application/json, text/plain, */*",
+            "x-lat": "",
+            "x-long": "",
+            "leadid": "SMC0F6D28AB52616178B0F5373223323",
+            "x-device": "M",
+            "devicetype": "MOBILE",
+            "latitude": "0",
+            "longitude": "0",
+            "content-type": "application/json",
+            "accept-encoding": "gzip",
+            "cookie": "MCBC=KEhZ6jtJ5S5F3ho9zCU6pHl8KYPddI2ECLyktTqmoLQ%3D%3A%3Acf8305d647e828a25537495f44e6c76a99ae0c2539e9a8cda1069fb703594e89",
+            "user-agent": "okhttp/4.9.2"
+        }
+        
+        # Payload structure matching the provided request
+        payload = {
+            "url": "GetVaahanDetailsByVehicleNo",
+            "props": [vehicle_number, "", "31144"]
+        }
+        
+        logger.info(f"SMC payload: {payload}")
+        
+        # Make the request
+        response = requests.post(
+            url,
+            json=payload,
+            headers=headers,
+            timeout=30,
+            verify=True
+        )
+        
+        logger.info(f"SMC response status: {response.status_code}")
+        
+        if response.status_code == 200:
+            try:
+                data = response.json()
+                
+                # Format the response
+                return jsonify({
+                    'success': True,
+                    'vehicle_number': vehicle_number,
+                    'source': 'SMC Insurance',
+                    'timestamp': '2026-08-29',
+                    'data': data
+                }), 200
+                
+            except json.JSONDecodeError as e:
+                logger.error(f"SMC JSON decode error: {str(e)}")
+                return jsonify({
+                    'success': False,
+                    'error': 'Invalid JSON response from SMC API',
+                    'vehicle_number': vehicle_number,
+                    'raw_response': response.text[:500]
+                }), 500
+        else:
+            return jsonify({
+                'success': False,
+                'error': f'SMC API returned status {response.status_code}',
+                'vehicle_number': vehicle_number,
+                'response_text': response.text[:500]
+            }), response.status_code
+            
+    except requests.exceptions.Timeout:
+        logger.error(f"SMC timeout for vehicle: {vehicle_number}")
+        return jsonify({
+            'success': False,
+            'error': 'SMC API request timed out',
+            'vehicle_number': vehicle_number
+        }), 504
+    except requests.exceptions.RequestException as e:
+        logger.error(f"SMC request error: {str(e)}")
+        return jsonify({
+            'success': False,
+            'error': f'SMC API request failed: {str(e)}',
+            'vehicle_number': vehicle_number
+        }), 500
+    except Exception as e:
+        logger.error(f"SMC unexpected error: {str(e)}")
+        return jsonify({
+            'success': False,
+            'error': f'Unexpected error: {str(e)}',
+            'vehicle_number': vehicle_number
+        }), 500
+
 @app.route('/vehicle/bulk', methods=['POST'])
 def get_bulk_vehicle_details():
     """Get details for multiple vehicles at once"""
@@ -88,16 +215,9 @@ def get_bulk_vehicle_details():
         results = []
         for vehicle_number in vehicle_numbers:
             try:
-                result = fetch_vehicle_details(vehicle_number)
-                if hasattr(result, 'get_json'):
-                    result_data = result.get_json()
-                else:
-                    result_data = result
-                results.append({
-                    'vehicle_number': vehicle_number,
-                    'success': True,
-                    'result': result_data
-                })
+                # Use the SMC API for bulk requests
+                result = fetch_smc_vehicle_details(vehicle_number)
+                results.append(result)
             except Exception as e:
                 logger.error(f"Error processing {vehicle_number}: {str(e)}")
                 results.append({
@@ -109,6 +229,7 @@ def get_bulk_vehicle_details():
         return jsonify({
             'success': True,
             'total_vehicles': len(vehicle_numbers),
+            'source': 'SMC Insurance',
             'results': results
         })
     except Exception as e:
@@ -118,39 +239,106 @@ def get_bulk_vehicle_details():
             'error': str(e)
         }), 500
 
-def fetch_vehicle_details(vehicle_number):
-    """Common function to fetch vehicle details from SMC Insurance"""
-    
+def fetch_smc_vehicle_details(vehicle_number):
+    """
+    Fetch vehicle details from SMC Insurance API
+    Returns formatted result dictionary
+    """
     try:
         url = "https://www.smcinsurance.com/central/centralcall/CallReqWithHeader"
         
-        # Get cookie and lead ID from environment variables or use defaults
-        cookie = os.environ.get('SMC_COOKIE', "MCBC=42zSYqFc5WmtRo3n1YZ22161B%2BLSMMYbIl77FduZ7Ps%3D%3A5f2ebb468ae12832692342ce44a711c588e2a403819e670ebfc2b1a48e940724")
-        lead_id = os.environ.get('SMC_LEAD_ID', "SMC0F6D28AB52616178B0F5373223323")
-        
         headers = {
-            "Host": "www.smcinsurance.com",
+            "host": "www.smcinsurance.com",
             "accept": "application/json, text/plain, */*",
             "x-lat": "",
             "x-long": "",
-            "leadid": lead_id,
+            "leadid": "SMC0F6D28AB52616178B0F5373223323",
             "x-device": "M",
             "devicetype": "MOBILE",
             "latitude": "0",
             "longitude": "0",
             "content-type": "application/json",
-            "accept-encoding": "gzip, deflate, br",
-            "cookie": cookie,
-            "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            "accept-encoding": "gzip",
+            "cookie": "MCBC=KEhZ6jtJ5S5F3ho9zCU6pHl8KYPddI2ECLyktTqmoLQ%3D%3A%3Acf8305d647e828a25537495f44e6c76a99ae0c2539e9a8cda1069fb703594e89",
+            "user-agent": "okhttp/4.9.2"
         }
         
-        # Updated payload structure with props array
+        payload = {
+            "url": "GetVaahanDetailsByVehicleNo",
+            "props": [vehicle_number, "", "31144"]
+        }
+        
+        response = requests.post(
+            url,
+            json=payload,
+            headers=headers,
+            timeout=30,
+            verify=True
+        )
+        
+        if response.status_code == 200:
+            try:
+                data = response.json()
+                return {
+                    'vehicle_number': vehicle_number,
+                    'success': True,
+                    'data': data,
+                    'source': 'SMC Insurance'
+                }
+            except json.JSONDecodeError:
+                return {
+                    'vehicle_number': vehicle_number,
+                    'success': False,
+                    'error': 'Invalid JSON response from SMC API'
+                }
+        else:
+            return {
+                'vehicle_number': vehicle_number,
+                'success': False,
+                'error': f'SMC API returned status {response.status_code}'
+            }
+            
+    except Exception as e:
+        return {
+            'vehicle_number': vehicle_number,
+            'success': False,
+            'error': str(e)
+        }
+
+def fetch_vehicle_details(vehicle_number):
+    """
+    Common function to fetch vehicle details from SMC Insurance
+    Updated to match the new API structure
+    """
+    try:
+        url = "https://www.smcinsurance.com/central/centralcall/CallReqWithHeader"
+        
+        # Use the exact headers from the provided request
+        headers = {
+            "host": "www.smcinsurance.com",
+            "accept": "application/json, text/plain, */*",
+            "x-lat": "",
+            "x-long": "",
+            "leadid": "SMC0F6D28AB52616178B0F5373223323",
+            "x-device": "M",
+            "devicetype": "MOBILE",
+            "latitude": "0",
+            "longitude": "0",
+            "content-type": "application/json",
+            "accept-encoding": "gzip",
+            "cookie": "MCBC=KEhZ6jtJ5S5F3ho9zCU6pHl8KYPddI2ECLyktTqmoLQ%3D%3A%3Acf8305d647e828a25537495f44e6c76a99ae0c2539e9a8cda1069fb703594e89",
+            "user-agent": "okhttp/4.9.2"
+        }
+        
+        # Updated payload structure
         payload = {
             "url": "GetVaahanDetailsByVehicleNo",
             "props": [vehicle_number, "", "31144"]
         }
         
         logger.info(f"Sending request for vehicle: {vehicle_number}")
+        logger.info(f"Headers: {headers}")
+        logger.info(f"Payload: {payload}")
         
         # Make the request with timeout
         response = requests.post(
@@ -166,32 +354,17 @@ def fetch_vehicle_details(vehicle_number):
         if response.status_code == 200:
             try:
                 data = response.json()
-                logger.info(f"Response data keys for {vehicle_number}: {data.keys() if isinstance(data, dict) else 'not a dict'}")
+                logger.info(f"Response data for {vehicle_number}: {json.dumps(data, indent=2)[:500]}")
                 
-                # Try to extract response data
-                vehicle_info = None
+                # Return the response with proper formatting
+                return jsonify({
+                    'success': True,
+                    'vehicle_number': vehicle_number,
+                    'source': 'SMC Insurance',
+                    'timestamp': '2026-08-29',
+                    'data': data
+                })
                 
-                if isinstance(data, dict):
-                    if "response" in data:
-                        vehicle_info = data["response"]
-                    elif "data" in data:
-                        vehicle_info = data["data"]
-                    else:
-                        vehicle_info = data
-                
-                if vehicle_info:
-                    return jsonify({
-                        'success': True,
-                        'vehicle_number': vehicle_number,
-                        'data': vehicle_info
-                    })
-                else:
-                    return jsonify({
-                        'success': False,
-                        'message': 'No vehicle data found',
-                        'vehicle_number': vehicle_number,
-                        'raw_response': data
-                    }), 404
             except json.JSONDecodeError as e:
                 logger.error(f"JSON decode error for {vehicle_number}: {str(e)}")
                 return jsonify({
