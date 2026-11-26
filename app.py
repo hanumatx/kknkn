@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 app = Flask(__name__)
 
 # ---------------------------------------------------------------------------
-# Shared SMC request configuration (updated 29.08.2026)
+# Shared SMC request configuration (updated 26.11.2026)
 # ---------------------------------------------------------------------------
 SMC_URL = "https://www.smcinsurance.com/central/centralcall/CallReqWithHeader"
 
@@ -30,7 +30,7 @@ SMC_HEADERS = {
     'devicetype': "MOBILE",
     'latitude': "0",
     'longitude': "0",
-    'Cookie': "MCBC=PjoPyKayk2j5znBxuPUZTE%2BRZHlOb3VU%2BqZQbJZeRj4%3D%3Ae6e3dcfab217b53e808473a144344b6ba94af761018132d5821d6b6e6e52fe9a"
+    'Cookie': "MCBC=PQMq%2F0Vkx8C04Azy336fT2QZIBMk2nmsNA1vQ23CVv8%3D%3A0ee77cb287b3deceef9e571844993f23aa8264ed5d8798f45978242c8bd3b8fd"
 }
 
 
@@ -38,7 +38,7 @@ def smc_payload(vehicle_number):
     """Build the SMC payload for a given vehicle number."""
     return {
         "url": "GetVaahanDetailsByVehicleNo",
-        "props": [vehicle_number, "", "31144"]
+        "props": [vehicle_number, "", "0"]
     }
 
 
@@ -70,7 +70,7 @@ def health():
         'status': 'healthy',
         'python_version': sys.version,
         'api_version': '2.1',
-        'last_updated': '29.08.2026'
+        'last_updated': '26.11.2026'
     })
 
 
@@ -157,7 +157,7 @@ def get_smc_vehicle_details():
                     'success': True,
                     'vehicle_number': vehicle_number,
                     'source': 'SMC Insurance',
-                    'timestamp': '2026-08-29',
+                    'timestamp': '2026-11-26',
                     'data': data
                 }), 200
             except json.JSONDecodeError as e:
@@ -320,7 +320,7 @@ def fetch_vehicle_details(vehicle_number):
                     'success': True,
                     'vehicle_number': vehicle_number,
                     'source': 'SMC Insurance',
-                    'timestamp': '2026-08-29',
+                    'timestamp': '2026-11-26',
                     'data': data
                 })
 
